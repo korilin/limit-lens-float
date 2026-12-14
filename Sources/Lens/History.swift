@@ -1,6 +1,6 @@
 import Foundation
 
-enum Period: String, CaseIterable {
+enum Period: String, CaseIterable, Codable {
   case minute, day, week, month
   var title: String {
     switch self {
@@ -12,7 +12,7 @@ enum Period: String, CaseIterable {
   }
 }
 
-struct Bar {
+struct Bar: Codable {
   let label: String
   let open, close, high, low: Double
   var minute: Int?
@@ -30,11 +30,18 @@ struct Bar {
   }
 }
 
-struct History {
+struct History: Codable {
   let period: Period
   let bars: [Bar]
   let date: String
   let previous: Double?
+  var candleBase: Double?
+  static func candles(_ bars: [Bar], period: Period, base: Double? = nil) -> History {
+    let prior = bars.count > 60 ? bars[bars.count - 61].close : base
+    return History(
+      period: period, bars: Array(bars.suffix(60)), date: bars.last!.label, previous: nil,
+      candleBase: prior)
+  }
   static let tradingDay = Market.formatter("yyyyMMdd")
 
   static func parse(_ body: String, id: String, period: Period) throws -> History {
@@ -52,7 +59,7 @@ struct History {
       else { throw error }
       let quote = (item["qt"] as? [String: Any])?[id] as? [Any]
       let previous = quote.flatMap { $0.count > 4 ? price($0[4]) : nil }
-      let index = id.hasPrefix("sh000") || id.hasPrefix("sz399") || id.hasPrefix("bj899")
+      let index = Symbol.isIndex(id)
       var points = [Int: Bar]()
       for row in rows {
         let fields = row.split(separator: " ").map(String.init)
@@ -81,27 +88,36 @@ struct History {
       else { return nil }
       return Bar(label: date, open: o, close: c, high: h, low: l)
     }
-    guard let last = bars.last else { throw error }
-    return History(period: period, bars: bars, date: last.label, previous: nil)
+    guard !bars.isEmpty else { throw error }
+    return Self.candles(bars, period: period)
   }
 
   func updating(with quote: Quote?) -> History {
-    guard period == .minute, let quote, Self.tradingDay.string(from: quote.date) == date,
+    guard let quote else { return self }
+    if period != .minute { return updateCandle(quote) }
+    guard Self.tradingDay.string(from: quote.date) == date,
       let last = bars.last, let minute = last.minute
     else { return self }
-    let time = String(Market.stamp.string(from: quote.date).dropFirst(8).prefix(4))
+    let time = quote.minuteTime
     // Tencent labels the in-progress interval by its ending minute.
     guard let current = Bar.slot(time), current + 1 >= minute else { return self }
     let slot = max(current, minute)
     var updated = bars
+    // Some minute feeds start after the opening auction.
+    if slot > 0, updated.first?.minute == 0, let open = quote.open, open > 0 {
+      updated[0] = Bar(
+        label: "09:30", open: open, close: open, high: open, low: open, minute: 0,
+        average: updated[0].average)
+    }
     if slot == minute { updated.removeLast() }
     let value = quote.price
     updated.append(
       Bar(
         label: slot == minute ? last.label : String(time.prefix(2)) + ":" + String(time.suffix(2)),
         open: value, close: value,
-        high: value, low: value, minute: slot, average: last.average))
-    return History(period: period, bars: updated, date: date, previous: previous ?? quote.previous)
+        high: value, low: value, minute: slot,
+        average: quote.average ?? (slot == minute ? last.average : nil)))
+    return History(period: period, bars: updated, date: date, previous: quote.previous ?? previous)
   }
 }
 
@@ -109,10 +125,47 @@ extension Tencent {
   func history(_ id: String, period: Period) async throws -> History {
     let path =
       period == .minute
-      ? "minute/query?code=\(id)" : "fqkline/get?param=\(id),\(period.rawValue),,,60,"
+      ? "minute/query?code=\(id)" : "fqkline/get?param=\(id),\(period.rawValue),,,61,"
     guard let url = URL(string: "https://web.ifzq.gtimg.cn/appstock/app/" + path) else {
       throw URLError(.badURL)
     }
     return try History.parse(try await get(url), id: id, period: period)
   }
+}
+
+extension Quote {
+  var minuteTime: String {
+    let time = String(Market.stamp.string(from: date).dropFirst(8).prefix(4))
+    if time > "1500" { return "1500" }
+    if time > "1130" && time < "1300" { return "1130" }
+    return time
+  }
+  var slot: Int? { Bar.slot(minuteTime) }
+  var minuteLabel: String { String(minuteTime.prefix(2)) + ":" + String(minuteTime.suffix(2)) }
+}
+
+extension History {
+  // Merge today's OHLC into the matching unadjusted daily, weekly or monthly candle.
+  func updateCandle(_ quote: Quote) -> History {
+    let format = Self.candleDay
+    guard let last = bars.last, let end = format.date(from: last.label),
+      let open = quote.open, let high = quote.high, let low = quote.low, low > 0,
+      quote.date >= end
+    else { return self }
+    let unit: Calendar.Component = period == .day ? .day : period == .week ? .weekOfYear : .month
+    var calendar = Market.calendar
+    calendar.firstWeekday = 2
+    let same = calendar.isDate(end, equalTo: quote.date, toGranularity: unit)
+    let label = format.string(from: quote.date)
+    let aggregate = same && period != .day
+    let bar = Bar(
+      label: label, open: aggregate ? last.open : open, close: quote.price,
+      high: max(quote.price, high, aggregate ? last.high : high),
+      low: min(quote.price, low, aggregate ? last.low : low))
+    var result = bars
+    if same { result.removeLast() }
+    result.append(bar)
+    return Self.candles(result, period: period, base: candleBase)
+  }
+  static let candleDay = Market.formatter("yyyy-MM-dd")
 }

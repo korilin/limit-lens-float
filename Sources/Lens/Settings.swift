@@ -11,6 +11,7 @@ struct SettingsView: View {
   var body: some View {
     TabView {
       watchlist.tabItem { Label("自选", systemImage: "star") }
+      FeedStatus(store: store).tabItem { Label("数据源", systemImage: "network") }
       appearance.tabItem { Label("外观与行为", systemImage: "slider.horizontal.3") }
     }.padding(16).frame(width: 460, height: 510)
   }
@@ -55,7 +56,7 @@ struct SettingsView: View {
           }.padding(.vertical, 3)
         }.onMove { store.prefs.symbols.move(fromOffsets: $0, toOffset: $1) }
       }
-      Text("腾讯财经 · 盘中每 3 秒批量查询，报价可能延迟。").font(.caption).foregroundStyle(.secondary)
+      Text("多源行情 · 盘中每 3 秒批量查询，报价可能延迟。").font(.caption).foregroundStyle(.secondary)
     }.padding(16)
       .task(id: query) {
         results = []
@@ -122,5 +123,55 @@ struct SettingsView: View {
         if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
     }.formStyle(.grouped).onAppear { login = SMAppService.mainApp.status }
+  }
+}
+
+struct FeedStatus: View {
+  @ObservedObject var store: Store
+  @State private var health: [Route: Health] = [:]
+  @State private var clock = Date()
+  private func description(_ state: Health) -> String {
+    if state.until > clock {
+      return "\(state.issue ?? "暂停") · 暂停 \(Int(ceil(state.until.timeIntervalSince(clock)))) 秒"
+    }
+    if state.until != .distantPast { return "待重试" }
+    if let issue = state.issue { return "\(issue) · 连续 \(state.failures) 次" }
+    if let ms = state.latency, let date = state.lastSuccess {
+      return (state.quality ?? "成功") + "  \(ms) ms   " + Market.clock.string(from: date)
+    }
+    return "尚未请求"
+  }
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 9) {
+        ForEach(Channel.allCases, id: \.self) { channel in
+          Text(channel.rawValue).font(.headline)
+          ForEach(channel.order, id: \.self) { feed in
+            let state = health[Route(feed: feed, channel: channel)] ?? Health()
+            HStack {
+              Circle().fill(
+                state.issue != nil || state.quality != nil
+                  ? Color.orange : state.lastSuccess != nil ? .green : .gray
+              ).frame(width: 7, height: 7)
+              Text(feed.rawValue)
+              Spacer()
+              Text(description(state)).foregroundStyle(.secondary).monospacedDigit()
+            }
+          }
+          Divider()
+        }
+        Text("最近报价   " + (store.quotes.values.map(\.date).max().map(Market.detail.string) ?? "—"))
+        Text("最近分时校准   " + (store.charts.lastCalibration.map(Market.detail.string) ?? "—"))
+        Text(store.disk == nil ? "磁盘缓存不可用，仅使用内存" : "SQLite 本地缓存已开启")
+        Text("按优先级排列。状态来自最近一次实际请求，时间为上海时间。").font(.caption).foregroundStyle(.secondary)
+      }.padding()
+    }.task {
+      guard let router = store.provider as? Router else { return }
+      while !Task.isCancelled {
+        health = await router.health
+        clock = Date()
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
   }
 }

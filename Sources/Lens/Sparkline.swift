@@ -26,10 +26,16 @@ struct Sparkline: View {
         style: StrokeStyle(lineWidth: 0.7, dash: [2, 2]))
       var path = Path()
       var point = CGPoint.zero
+      var previousMinute: Int?
       for bar in history.bars {
         guard let minute = bar.minute else { continue }
         point = CGPoint(x: 2 + (size.width - 4) * Double(minute) / 240, y: y(bar.close))
-        if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+        if path.isEmpty || minute > (previousMinute ?? 0) + 1 {
+          path.move(to: point)
+        } else {
+          path.addLine(to: point)
+        }
+        previousMinute = minute
       }
       context.stroke(
         path, with: .color(tint), style: StrokeStyle(lineWidth: 1.05, lineJoin: .round))

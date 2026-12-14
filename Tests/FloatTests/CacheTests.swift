@@ -32,7 +32,7 @@ final class CacheTests: XCTestCase {
     XCTAssertNotNil(cache.cached(id, .minute, quote: nil))
     XCTAssertNil(cache.cached(id, .week, quote: nil))
     XCTAssertNil(cache.cached("sh000001", .minute, quote: nil))
-    for offset in [0.0, 30.0, 61.0] {
+    for offset in [0.0, 30.0, 61.0, 1801.0] {
       try await cache.refresh(id, .week, source: source, now: now.addingTimeInterval(offset))
     }
     let total = await source.calls
@@ -47,7 +47,7 @@ final class CacheTests: XCTestCase {
     try await cache.refresh(id, .minute, source: source, now: now)
     await source.disconnect()
     do {
-      try await cache.refresh(id, .minute, source: source, now: now.addingTimeInterval(16))
+      try await cache.refresh(id, .minute, source: source, now: now.addingTimeInterval(1801))
       XCTFail("Expired chart should refresh")
     } catch { XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet) }
     XCTAssertNotNil(cache.cached(id, .minute, quote: nil))
@@ -55,5 +55,32 @@ final class CacheTests: XCTestCase {
       symbol: Symbol(id: id, name: "襄阳轴承"), price: 16, percent: 0,
       date: now.addingTimeInterval(86400))
     XCTAssertNil(cache.cached(id, .minute, quote: tomorrow))
+  }
+}
+
+extension CacheTests {
+  @MainActor func testSessionRequestBudgetAndGapRepair() async throws {
+    let cache = HistoryCache()
+    let source = CountingHistory()
+    let now = Market.stamp.date(from: "20261214100000")!
+    let id = "sz000678"
+    // Simulate 30 minutes of quotes and repeated hover calls.
+    for i in 0..<600 {
+      let date = now.addingTimeInterval(Double(i * 3))
+      let q = Quote(symbol: Symbol(id: id, name: "襄阳轴承"), price: 16, percent: 0, date: date)
+      cache.record(q)
+      try await cache.refresh(id, .minute, source: source, now: date, quote: q)
+    }
+    let count = await source.calls
+    XCTAssertEqual(count, 1)
+    XCTAssertEqual(cache.cached(id, .minute, quote: nil)?.bars.count, 30)
+    try await cache.refresh(id, .minute, source: source, now: now.addingTimeInterval(1800))
+    let after = await source.calls
+    XCTAssertEqual(after, 2)
+    let date = now.addingTimeInterval(2100)
+    cache.record(Quote(symbol: Symbol(id: id, name: id), price: 16, percent: 0, date: date))
+    try await cache.refresh(id, .minute, source: source, now: date)
+    let repaired = await source.calls
+    XCTAssertEqual(repaired, 3)
   }
 }

@@ -25,10 +25,16 @@ struct DetailView: View {
       history: store.trend(symbol.id, period: period),
       failed: failed, retry: { retry += 1 }
     )
-    .task(id: "\(period.rawValue)-\(retry)-\(store.session.rawValue)") {
+    .task(id: "\(period.rawValue)-\(retry)") {
       let target = period
       failed = false
+      var opening = true
       while !Task.isCancelled {
+        if !Market.session(Date()).active {
+          guard opening else { break }
+          if store.charts.hasDetail(symbol.id, period: target, quote: quote) { return }
+        }
+        opening = false
         do {
           try await store.refreshChart(symbol.id, period: target)
           try Task.checkCancellation()
@@ -41,13 +47,46 @@ struct DetailView: View {
           failed = true
         }
         if !Market.session(Date()).active { break }
-        try? await Task.sleep(for: .seconds(target == .minute ? 15 : 60))
+        try? await Task.sleep(for: .seconds(60))
       }
     }
   }
 }
 
+struct ChartReading {
+  let price: Double
+  let label: String
+  let baseline: Double?
+  var change: Double? { baseline.map { price - $0 } }
+  var percent: Double? {
+    guard let baseline, baseline > 0 else { return nil }
+    return (price - baseline) / baseline * 100
+  }
+}
+
+extension History {
+  func fraction(_ index: Int) -> Double {
+    if let slot = bars[index].minute { return Double(slot) / 240 }
+    return (Double(index) + 0.5) / Double(bars.count)
+  }
+  func nearest(_ pointer: CGFloat?) -> Int? {
+    guard let pointer, (0...1).contains(pointer) else { return nil }
+    return bars.indices.min { abs(fraction($0) - pointer) < abs(fraction($1) - pointer) }
+  }
+  func reading(_ pointer: CGFloat?) -> ChartReading? {
+    guard let index = nearest(pointer) else { return nil }
+    let bar = bars[index]
+    if period == .minute {
+      let label = String(date.suffix(4).prefix(2)) + "-" + String(date.suffix(2)) + " " + bar.label
+      return ChartReading(price: bar.close, label: label, baseline: previous)
+    }
+    return ChartReading(
+      price: bar.close, label: bar.label, baseline: index > 0 ? bars[index - 1].close : candleBase)
+  }
+}
+
 struct DetailCard: View {
+  @State var pointer: CGFloat? = nil
   static let size = CGSize(width: 384, height: 362)
   let symbol: Symbol
   let quote: Quote?
@@ -70,6 +109,10 @@ struct DetailCard: View {
     }.frame(maxWidth: .infinity).lineLimit(1)
   }
   var body: some View {
+    let reading = history?.reading(pointer)
+    let percent = reading == nil ? quote?.percent : reading?.percent
+    let change =
+      reading == nil ? quote.flatMap { q in q.previous.map { q.price - $0 } } : reading?.change
     VStack(spacing: 9) {
       HStack {
         Text(quote?.symbol.name ?? symbol.name).font(.system(size: 15, weight: .semibold))
@@ -78,24 +121,30 @@ struct DetailCard: View {
         Spacer()
         if delayed {
           Text("报价延迟").foregroundStyle(.orange)
+        }
+        if let reading {
+          Text(reading.label).foregroundStyle(accent)
         } else if let quote {
           Text(Market.detail.string(from: quote.date)).foregroundStyle(.secondary)
         }
       }
       HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Text(price(quote?.price)).font(.system(size: 24, weight: .semibold))
-        if let quote {
-          if let last = quote.previous {
-            Text(String(format: symbol.isETF ? "%+.3f" : "%+.2f", quote.price - last))
-          }
-          Text(String(format: "%+.2f%%", quote.percent)).bold()
+        Text(price(reading?.price ?? quote?.price)).font(.system(size: 24, weight: .semibold))
+        if let change { Text(String(format: symbol.isETF ? "%+.3f" : "%+.2f", change)) }
+        if let percent {
+          Text(String(format: "%+.2f%%", percent)).bold()
+        } else if reading != nil {
+          Text("—").help("缺少上一周期收盘价")
         }
         Spacer()
-        if failed && history != nil { Text("图表更新失败").foregroundStyle(.orange) }
-      }.foregroundStyle(prefs.movement(quote?.percent ?? 0))
+        if failed && history != nil {
+          Text(period == .minute ? "本地分时" : "缓存数据").foregroundStyle(.orange)
+        }
+      }.foregroundStyle(prefs.movement(percent ?? 0))
       HStack(spacing: 4) {
         ForEach(Period.allCases, id: \.self) { option in
           Button {
+            pointer = nil
             period = option
           } label: {
             Text(option.title).fontWeight(.medium).frame(maxWidth: .infinity).frame(height: 24)
@@ -109,8 +158,8 @@ struct DetailCard: View {
         }
       }.padding(2).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
       Group {
-        if let history {
-          PricePlot(history: history, symbol: symbol, prefs: prefs).id(period)
+        if let history, history.period != .minute || history.bars.count > 1 {
+          PricePlot(history: history, symbol: symbol, prefs: prefs, pointer: $pointer).id(period)
         } else if failed {
           VStack {
             Text("暂无图表数据").foregroundStyle(.secondary)
@@ -145,19 +194,12 @@ struct PricePlot: View {
   let history: History
   let symbol: Symbol
   let prefs: Preferences
-  @State private var pointer: CGFloat?
+  @Binding var pointer: CGFloat?
   private var intraday: Bool { history.period == .minute }
   private var bars: [Bar] { history.bars }
   private var blue: Color { prefs.dark ? .cyan : .blue }
   private var gold: Color { prefs.dark ? .yellow : .orange }
-  private func fraction(_ i: Int) -> Double {
-    if let slot = bars[i].minute { return Double(slot) / 240 }
-    return (Double(i) + 0.5) / Double(bars.count)
-  }
-  private var selected: Int {
-    guard let pointer else { return bars.count - 1 }
-    return bars.indices.min { abs(fraction($0) - pointer) < abs(fraction($1) - pointer) } ?? 0
-  }
+  private var selected: Int { history.nearest(pointer) ?? bars.count - 1 }
   var body: some View {
     let bar = bars[selected]
     VStack(spacing: 5) {
@@ -185,7 +227,9 @@ struct PricePlot: View {
           draw(&context, size: size)
         }.onContinuousHover { phase in
           switch phase {
-          case .active(let location): pointer = (location.x - 52) / max(1, proxy.size.width - 55)
+          case .active(let location):
+            let value = (location.x - 52) / max(1, proxy.size.width - 55)
+            pointer = (0...1).contains(value) ? value : nil
           case .ended: pointer = nil
           }
         }
@@ -212,7 +256,7 @@ struct PricePlot: View {
     low -= padding
     high += padding
     let width = size.width - 55
-    func x(_ i: Int) -> CGFloat { 52 + width * fraction(i) }
+    func x(_ i: Int) -> CGFloat { 52 + width * history.fraction(i) }
     func y(_ value: Double) -> CGFloat { 7 + (size.height - 14) * (high - value) / (high - low) }
     func line(_ a: CGPoint, _ b: CGPoint, _ color: Color, dashed: Bool = false) {
       var path = Path()
@@ -234,10 +278,16 @@ struct PricePlot: View {
     if intraday {
       func curve(_ field: KeyPath<Bar, Double?>, _ color: Color) {
         var path = Path()
+        var previousMinute: Int?
         for i in bars.indices {
           guard let value = bars[i][keyPath: field] else { continue }
           let point = CGPoint(x: x(i), y: y(value))
-          if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+          if path.isEmpty || (bars[i].minute ?? 0) > (previousMinute ?? 0) + 1 {
+            path.move(to: point)
+          } else {
+            path.addLine(to: point)
+          }
+          previousMinute = bars[i].minute
         }
         context.stroke(path, with: .color(color), lineWidth: 1.4)
       }

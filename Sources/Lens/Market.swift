@@ -3,6 +3,9 @@ import Foundation
 struct Symbol: Identifiable, Codable, Equatable {
   let id: String
   let name: String
+  static func isIndex(_ id: String) -> Bool {
+    id.hasPrefix("sh000") || id.hasPrefix("sz399") || id.hasPrefix("bj899")
+  }
   var isETF: Bool {
     id.hasPrefix("sh5") || id.hasPrefix("sz15") || name.uppercased().contains("ETF")
   }
@@ -13,7 +16,7 @@ struct Symbol: Identifiable, Codable, Equatable {
   ]
 }
 
-struct Quote {
+struct Quote: Codable {
   let symbol: Symbol
   let price: Double
   let percent: Double
@@ -24,6 +27,13 @@ struct Quote {
   var low: Double?
   var amount: Double?
   var turnover: Double?
+  var volume: Double?
+  var average: Double? {
+    guard !Symbol.isIndex(symbol.id), let volume, volume > 0, let amount, amount > 0 else {
+      return nil
+    }
+    return amount / volume
+  }
   func stale(_ now: Date) -> Bool {
     let age = now.timeIntervalSince(date)
     if age < -60 { return true }
@@ -45,6 +55,7 @@ enum Market: String {
   case closed = "已收盘"
   case off = "休市"
   case early = "盘前"
+  var allowsTrends: Bool { active || self == .lunch }
   var active: Bool { self == .auction || self == .trading }
   static let zone = TimeZone(identifier: "Asia/Shanghai")!
   static let calendar: Calendar = {
@@ -100,13 +111,7 @@ struct Tencent: QuoteProvider {
   }
 
   func get(_ url: URL) async throws -> String {
-    let request = URLRequest(
-      url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-    let (data, response) = try await URLSession.shared.data(for: request)
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-      throw URLError(.badServerResponse)
-    }
-    return try Self.decode(data)
+    try await HTTP.get(url.absoluteString)
   }
 
   static func parse(_ text: String) -> [String: Quote] {
@@ -128,11 +133,19 @@ struct Tencent: QuoteProvider {
         else { return nil }
         return n
       }
+      func positiveAmount(_ trade: String) -> Double? {
+        let fields = trade.split(separator: "/")
+        guard fields.count == 3, let amount = Double(fields[2]), amount.isFinite, amount > 0 else {
+          return nil
+        }
+        return amount
+      }
       result[id] = Quote(
         symbol: Symbol(id: id, name: f[1]), price: price, percent: change, date: date,
         previous: number(4), open: number(5), high: number(33), low: number(34),
-        amount: number(37, allowZero: true).map { $0 * 10000 },
-        turnover: number(38, allowZero: true))
+        amount: (f.indices.contains(35) ? positiveAmount(f[35]) : nil)
+          ?? number(37, allowZero: true).map { $0 * 10000 },
+        turnover: number(38, allowZero: true), volume: number(36).map { $0 * 100 })
     }
     return result
   }
@@ -159,11 +172,6 @@ struct Tencent: QuoteProvider {
 
   func search(_ query: String) async throws -> [Symbol] {
     let q = query.lowercased().replacingOccurrences(of: ".", with: "")
-    if q.range(of: "^(sh|sz|bj)?[0-9]{6}$", options: .regularExpression) != nil {
-      let ids = q.count == 8 ? [q] : ["sh" + q, "sz" + q, "bj" + q]
-      let quotes = try await fetch(ids)
-      if !quotes.isEmpty { return ids.compactMap { quotes[$0]?.symbol } }
-    }
     var url = URLComponents(string: "https://smartbox.gtimg.cn/s3/")!
     url.queryItems = [
       URLQueryItem(name: "v", value: "2"), URLQueryItem(name: "q", value: q),

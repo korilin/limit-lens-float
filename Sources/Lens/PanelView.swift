@@ -45,7 +45,7 @@ struct PanelView: View {
           Button(action: settings) { Label("自选", systemImage: "plus") }
           Spacer()
           Button {
-            store.restart()
+            store.restart(manual: true)
           } label: {
             Image(systemName: "arrow.clockwise")
           }.help("刷新行情")

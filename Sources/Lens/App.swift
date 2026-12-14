@@ -85,7 +85,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     panel.orderFrontRegardless()
     installShortcut()
     NSWorkspace.shared.notificationCenter.addObserver(
-      self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
+      self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
     store.restart()
   }
 
@@ -176,13 +176,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
   }
   @objc func pass() { store.prefs.passthrough.toggle() }
   @objc func compact() { store.prefs.compact.toggle() }
-  @objc func refresh() { store.restart() }
+  @objc func wake() { store.restart() }
+  @objc func refresh() { store.restart(manual: true) }
   @objc func quit() { NSApp.terminate(nil) }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     panel.orderFrontRegardless()
     return true
   }
+  func applicationWillTerminate(_ notification: Notification) { store.disk?.flush() }
   func installShortcut() {
     var event = EventTypeSpec(
       eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))

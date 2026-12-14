@@ -61,16 +61,20 @@ final class HistoryTests: XCTestCase {
     defer { defaults.removePersistentDomain(forName: key) }
     let ids = ["sh000001", "sz399001", "sz399006", "sh000300", "sh000905", "sh000688", "sz000678"]
     var prefs = Preferences()
-    let quotes = try await Tencent().fetch(ids)
+    let quotes = try await Router().fetch(ids)
     prefs.symbols = ids.compactMap { quotes[$0]?.symbol }
     defaults.set(try JSONEncoder().encode(prefs), forKey: "preferences")
     let store = Store(defaults: defaults)
     await store.update(ids)
-    await store.loadTrends()
+    if store.session == .closed {
+      _ = await store.settleClose(ids)
+    } else {
+      await store.loadTrends()
+    }
     for id in ids { XCTAssertNotNil(store.trend(id), id) }
     for compact in [false, true] {
       store.prefs.compact = compact
-      XCTAssertEqual(store.trendKey.isEmpty, compact)
+      XCTAssertEqual(store.trendKey.isEmpty, compact || !store.session.allowsTrends)
       let view = PanelView(store: store, settings: {}, hide: {})
       let renderer = ImageRenderer(content: view)
       renderer.scale = 2
@@ -87,7 +91,7 @@ final class HistoryTests: XCTestCase {
 
   @MainActor func testLiveCharts() async throws {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["LIVE"] == "1")
-    let provider = Tencent()
+    let provider = Router()
     let id = "sz000678"
     let quotes = try await provider.fetch([id])
     let quote = try XCTUnwrap(quotes[id])
