@@ -46,22 +46,16 @@ jobs:
           LENS_CERTIFICATE_BASE64: ${{ secrets.LENS_CERTIFICATE_BASE64 }}
           LENS_P12_PASSWORD: ${{ secrets.LENS_P12_PASSWORD }}
         run: ./scripts/sign-app.sh "dist/LimitLens Float.app"
-      - name: Archive and verify
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          app="LimitLens Float.app"
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
-          test "$(lipo -archs "$app/Contents/MacOS/Lens")" = arm64
-          zip="LimitLens-Float-$VERSION-macOS-arm64.zip"
-          ditto -c -k --keepParent "$app" "$zip"
-          ditto -x -k "$zip" verify
-          codesign --verify --strict "verify/$app"
-          shasum -a 256 "$zip" > "$zip.sha256"
+      - name: Create, mount and verify DMG
+        env:
+          SIGNING_IDENTITY: ${{ vars.SIGNING_IDENTITY }}
+        run: ./scripts/package-dmg.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LimitLens-Float-${{ env.VERSION }}
-          path: dist/*.zip*
+          path: |
+            dist/LimitLens-Float-${{ env.VERSION }}-macOS-arm64.dmg
+            dist/LimitLens-Float-${{ env.VERSION }}-macOS-arm64.dmg.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -81,7 +75,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c *.sha256
-          gh release create "v$VERSION" *.zip *.sha256 --repo "$GITHUB_REPOSITORY" \
+          dmg="LimitLens-Float-$VERSION-macOS-arm64.dmg"
+          sha256sum -c "$dmg.sha256"
+          gh release create "v$VERSION" "$dmg" "$dmg.sha256" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "LimitLens Float v$VERSION" --generate-notes \
-            --notes "适用于 Apple Silicon 和 macOS 14 及以上。应用使用自签名证书，未经 Apple 公证。"
+            --notes "适用于 Apple Silicon 和 macOS 14 及以上。打开 DMG，将 LimitLens Float 拖入 Applications 文件夹。应用使用自签名证书，未经 Apple 公证。"

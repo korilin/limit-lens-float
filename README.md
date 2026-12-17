@@ -2,6 +2,10 @@
 
 macOS 14+ 桌面自选行情浮窗。SwiftUI + AppKit，独立运行，无需账号。默认显示上证指数、创业板指、沪深 300 ETF 和创业板 ETF。首次启动会发送这四个代码查询报价。
 
+## 下载安装
+
+从 [GitHub Releases](https://github.com/korilin/limit-lens-float/releases/latest) 下载 `.dmg`，打开后将 LimitLens Float 拖入 Applications 文件夹，再从「应用程序」启动。适用于搭载 Apple Silicon 的 Mac，要求 macOS 14 或更新版本。应用使用自签名证书，未经 Apple 公证。
+
 ## 外观
 
 点击顶部「常规 / 极简」切换显示模式。常规模式的每行显示名称、当日分时线、价格和涨跌幅。虚线标记昨收，圆点标记最新价格，午休时间折叠。极简模式只保留名称与涨跌幅，顶部开关始终可见。指数在顶部横向排列，常规模式每屏最多 3 格，极简模式最多 2 格。双指横滑查看其他指数，悬停可查看详情。下图展示了指数和半导体设备 ETF 华夏（SH562590）的午间行情，浮窗中简称「半导体 ETF」。
@@ -68,6 +72,8 @@ LIVE=1 swift test
 
 构建脚本生成当前机器架构的本地签名应用。联网测试会请求沪深北的示例标的及中文搜索。普通测试使用固定数据，可设置 RENDER_DIR 为已存在的绝对路径导出两种布局的 PNG。
 
+在 Apple Silicon 上运行 `./scripts/package-dmg.sh` 可将已构建的应用打包成 DMG。脚本挂载镜像并检查版本、架构、签名和 Applications 快捷方式，验证通过后将镜像与校验文件输出到 `dist/`。
+
 ## 签名和发布
 
 版本号由根目录 `VERSION` 管理，格式为三段数字，如 `1.3.1`。构建脚本将版本写入应用的两个版本字段。
@@ -75,7 +81,7 @@ LIVE=1 swift test
 - 普通开发者直接运行 `./scripts/build.sh` 即可使用临时签名。若需自己的固定身份，可在本机首次运行 `./scripts/setup-signing.sh`。重复运行会拒绝覆盖。请勿在已有共享签名的机器上重新生成证书。
 - 固定身份使用加密的 `~/Library/Application Support/LimitLens Float/Signing/identity.p12` 和同目录的 `fingerprint`。密码保存在登录钥匙串的 `com.korilin.limit-lens-float.signing` 条目中。构建脚本在临时钥匙串签名，验证指纹后清理。使用 `--adhoc` 可显式选择临时签名。
 - 仓库管理员在 Actions Secrets 中配置 `LENS_CERTIFICATE_BASE64` 和 `LENS_P12_PASSWORD`，在 Actions Variables 中配置公开证书指纹 `SIGNING_IDENTITY`。共享签名需要相同的证书和私钥。请安全备份证书和密码，不要提交到仓库。
-- 推送到 `main` 时，只有 `VERSION` 比推送前更高才会构建并发布。测试通过后，工作流对 Apple Silicon 版本签名并验证，创建 `v<版本号>` 标签和 GitHub Release，附带 ZIP 与 SHA-256 校验文件。自签名版本未经 Apple 公证。
+- 推送到 `main` 时，只有 `VERSION` 比推送前更高才会构建并发布。测试通过后，工作流对 Apple Silicon 版本签名并验证，创建 `v<版本号>` 标签和 GitHub Release，附带 DMG 和 SHA-256 校验文件。自签名版本未经 Apple 公证。
 - 在 Actions 中手动运行 `Signed macOS release` 可验证构建。手动任务仅生成保留 7 天的附件，不创建标签或 Release。
 
 ## 行情与隐私
