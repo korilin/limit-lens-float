@@ -68,6 +68,16 @@ LIVE=1 swift test
 
 构建脚本生成当前机器架构的本地签名应用。联网测试会请求沪深北的示例标的及中文搜索。普通测试使用固定数据，可设置 RENDER_DIR 为已存在的绝对路径导出两种布局的 PNG。
 
+## 签名和发布
+
+版本号由根目录 `VERSION` 管理，格式为三段数字，如 `1.3.1`。构建脚本将版本写入应用的两个版本字段。
+
+- 普通开发者直接运行 `./scripts/build.sh` 即可使用临时签名。若需自己的固定身份，可在本机首次运行 `./scripts/setup-signing.sh`。重复运行会拒绝覆盖。请勿在已有共享签名的机器上重新生成证书。
+- 固定身份使用加密的 `~/Library/Application Support/LimitLens Float/Signing/identity.p12` 和同目录的 `fingerprint`。密码保存在登录钥匙串的 `com.korilin.limit-lens-float.signing` 条目中。构建脚本在临时钥匙串签名，验证指纹后清理。使用 `--adhoc` 可显式选择临时签名。
+- 仓库管理员在 Actions Secrets 中配置 `LENS_CERTIFICATE_BASE64` 和 `LENS_P12_PASSWORD`，在 Actions Variables 中配置公开证书指纹 `SIGNING_IDENTITY`。共享签名需要相同的证书和私钥。请安全备份证书和密码，不要提交到仓库。
+- 推送到 `main` 时，只有 `VERSION` 比推送前更高才会构建并发布。测试通过后，工作流对 Apple Silicon 版本签名并验证，创建 `v<版本号>` 标签和 GitHub Release，附带 ZIP 与 SHA-256 校验文件。自签名版本未经 Apple 公证。
+- 在 Actions 中手动运行 `Signed macOS release` 可验证构建。手动任务仅生成保留 7 天的附件，不创建标签或 Release。
+
 ## 行情与隐私
 
 自选、外观和浮窗位置保存在本机 UserDefaults。最近报价、分时、K 线、搜索结果和数据源暂停信息保存在本机 `~/Library/Application Support/LimitLens Float/market.sqlite`，打开数据库时清理超过 30 天未写入的条目。数据库无法打开时退回内存缓存。

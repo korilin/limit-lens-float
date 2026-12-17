@@ -2,3 +2,9 @@
 .swiftpm/
 dist/
 .DS_Store
+
+/.local-signing-identity
+*.p12
+*.pfx
+*.keychain-db
+*.pem
