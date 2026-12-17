@@ -30,7 +30,7 @@ jobs:
   package:
     needs: version
     if: needs.version.outputs.number != ''
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.number }}
