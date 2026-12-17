@@ -13,54 +13,96 @@ struct SettingsView: View {
       watchlist.tabItem { Label("自选", systemImage: "star") }
       FeedStatus(store: store).tabItem { Label("数据源", systemImage: "network") }
       appearance.tabItem { Label("外观与行为", systemImage: "slider.horizontal.3") }
-    }.padding(16).frame(width: 460, height: 510)
+    }.padding(16).frame(width: 500, height: 582)
   }
+  @State private var selected: Symbol?
+  @FocusState private var focused: Bool
+  @State private var retry = 0
+  private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
   var watchlist: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      TextField("搜索名称、拼音或代码，如 SH000001", text: $query)
-        .textFieldStyle(.roundedBorder)
-      if !query.isEmpty {
-        if !message.isEmpty {
-          Text(message).foregroundStyle(.secondary)
-        } else {
-          List(results) { item in
-            HStack {
-              label(item)
-              Spacer()
-              let added = store.prefs.symbols.contains { $0.id == item.id }
-              Button(added ? "已添加" : "添加") {
-                store.prefs.symbols.append(item)
-                query = ""
-              }.disabled(added)
-            }
-          }.frame(maxHeight: 142)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 9) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索名称、拼音或证券代码", text: $query)
+          .textFieldStyle(.plain).focused($focused)
+          .onSubmit { if let first = results.first { selected = first } }
+        if !query.isEmpty {
+          Button {
+            query = ""
+            focused = true
+          } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }.buttonStyle(.plain).accessibilityLabel("清空搜索")
         }
-        Button("清空搜索") { query = "" }
-      }
+      }.padding(.horizontal, 12).frame(height: 38)
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+          RoundedRectangle(cornerRadius: 10).strokeBorder(
+            focused ? Color.accentColor : .secondary.opacity(0.22), lineWidth: focused ? 1.5 : 1)
+        )
+        .contentShape(Rectangle()).onTapGesture { focused = true }
       HStack {
-        Text("我的自选  \(store.prefs.symbols.count)").fontWeight(.semibold)
+        Text(term.isEmpty ? "我的自选" : "搜索结果").font(.headline)
+        Text(String(term.isEmpty ? store.prefs.symbols.count : results.count))
+          .font(.caption.monospacedDigit()).padding(.horizontal, 7).padding(.vertical, 2)
+          .background(.secondary.opacity(0.12), in: Capsule())
         Spacer()
-        Text("拖动调整顺序").foregroundStyle(.secondary)
+        Text(term.isEmpty ? "拖动排序 · 指数在浮窗置顶" : "点击查看行情").font(.caption).foregroundStyle(.secondary)
       }
-      List {
-        ForEach(store.prefs.symbols) { item in
-          HStack {
-            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
-            label(item)
-            Spacer()
-            Button {
-              store.prefs.symbols.removeAll { $0.id == item.id }
-            } label: {
-              Image(systemName: "minus.circle")
-            }.buttonStyle(.borderless).help("移除" + item.name)
-          }.padding(.vertical, 3)
-        }.onMove { store.prefs.symbols.move(fromOffsets: $0, toOffset: $1) }
-      }
+      Group {
+        if !term.isEmpty && !message.isEmpty {
+          VStack(spacing: 12) {
+            if message == "搜索中…" {
+              ProgressView().controlSize(.small)
+            } else {
+              Image(systemName: "magnifyingglass").font(.title).foregroundStyle(.tertiary)
+            }
+            Text(message).foregroundStyle(.secondary)
+            if message.hasPrefix("搜索失败") { Button("重试") { retry += 1 } }
+          }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if term.isEmpty && store.prefs.symbols.isEmpty {
+          ContentUnavailableView("还没有自选", systemImage: "star", description: Text("在上方搜索股票、指数或 ETF"))
+        } else {
+          List {
+            if term.isEmpty {
+              ForEach(store.prefs.symbols) { item in
+                HStack {
+                  Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
+                  security(item)
+                  Button {
+                    store.prefs.symbols.removeAll { $0.id == item.id }
+                  } label: {
+                    Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                  }.buttonStyle(.borderless).help("移除" + item.name)
+                }.padding(.vertical, 4)
+              }.onMove { store.prefs.symbols.move(fromOffsets: $0, toOffset: $1) }
+            } else {
+              ForEach(results) { item in
+                HStack(spacing: 14) {
+                  security(item)
+                  add(item)
+                }.padding(.vertical, 5)
+              }
+            }
+          }.listStyle(.inset).scrollContentBackground(.hidden)
+        }
+      }.background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
       Text("多源行情 · 盘中每 3 秒批量查询，报价可能延迟。").font(.caption).foregroundStyle(.secondary)
     }.padding(16)
-      .task(id: query) {
+      .onExitCommand { if !query.isEmpty { query = "" } }
+      .sheet(item: $selected) { item in
+        VStack(spacing: 12) {
+          HStack {
+            Button("返回") { selected = nil }.keyboardShortcut(.cancelAction)
+            Spacer()
+            add(item)
+          }
+          SearchDetail(store: store, symbol: item)
+        }.padding(16)
+      }
+      .task(id: "\(retry)-\(term)") {
         results = []
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = term
         guard !q.isEmpty else {
           message = ""
           return
@@ -75,11 +117,38 @@ struct SettingsView: View {
         } catch { if !Task.isCancelled { message = "搜索失败，请检查网络并重试" } }
       }
   }
-  func label(_ item: Symbol) -> some View {
-    HStack {
-      Text(item.name).lineLimit(1)
-      Text(item.id.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
-    }
+
+  private func security(_ item: Symbol) -> some View {
+    let index = Symbol.isIndex(item.id)
+    let color: Color = index ? .indigo : item.isETF ? .teal : .blue
+    return Button {
+      selected = item
+    } label: {
+      HStack(spacing: 10) {
+        Text(index ? "指数" : item.isETF ? "ETF" : "股票")
+          .font(.system(size: 10, weight: .semibold)).foregroundStyle(color)
+          .frame(width: 36, height: 23).background(
+            color.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(item.name).fontWeight(.medium).lineLimit(1)
+          Text(item.id.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+      }.contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityHint("查看行情详情")
+  }
+
+  private func add(_ item: Symbol) -> some View {
+    let added = store.prefs.symbols.contains { $0.id == item.id }
+    return Button {
+      if !added { store.prefs.symbols.append(item) }
+    } label: {
+      Label(added ? "已自选" : "加自选", systemImage: added ? "checkmark" : "plus")
+        .font(.callout.weight(.medium)).frame(width: 78, height: 27)
+        .foregroundStyle(added ? Color.secondary : .accentColor)
+        .background((added ? Color.secondary : .accentColor).opacity(0.11), in: Capsule())
+    }.buttonStyle(.plain).disabled(added)
   }
   var appearance: some View {
     Form {
@@ -172,6 +241,42 @@ struct FeedStatus: View {
         clock = Date()
         try? await Task.sleep(for: .seconds(1))
       }
+    }
+  }
+}
+
+// Keep preview quotes outside the watchlist and its polling/closing budgets.
+private struct SearchDetail: View {
+  @ObservedObject var store: Store
+  let symbol: Symbol
+  @State private var snapshot: Quote?
+  @State private var failed = false
+  @State private var retry = 0
+  private var watched: Bool { store.prefs.symbols.contains { $0.id == symbol.id } }
+  var body: some View {
+    VStack(spacing: 8) {
+      DetailView(store: store, symbol: symbol, preview: snapshot)
+      if failed && !watched {
+        HStack {
+          Text("最新报价暂不可用").foregroundStyle(.secondary)
+          Button("重试") { retry += 1 }
+        }
+      }
+    }.task(id: "\(watched)-\(retry)") {
+      guard !watched else { return }
+      if snapshot == nil { snapshot = store.disk?.read("quote." + symbol.id) }
+      failed = false
+      repeat {
+        let fresh = try? await store.provider.fetch([symbol.id])[symbol.id]
+        guard !Task.isCancelled else { return }
+        failed = fresh == nil
+        if let fresh, fresh.date >= (snapshot?.date ?? .distantPast) {
+          snapshot = fresh
+          store.disk?.save("quote." + symbol.id, fresh)
+        }
+        guard Market.session(Date()).active else { return }
+        try? await Task.sleep(for: .seconds(failed ? 30 : 3))
+      } while !Task.isCancelled && Market.session(Date()).active
     }
   }
 }

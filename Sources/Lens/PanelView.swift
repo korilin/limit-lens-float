@@ -32,9 +32,12 @@ struct PanelView: View {
         }.padding(2).background(.primary.opacity(0.075), in: Capsule())
       }.frame(height: p.compact ? 28 : 36)
       Divider().frame(height: 1)
+      if !p.indices.isEmpty {
+        IndexStrip(store: store, hover: hover).frame(height: p.indexHeight)
+      }
       if p.symbols.isEmpty {
         Button("＋ 添加自选", action: settings).frame(height: store.rowHeight)
-      } else if p.symbols.count > 10 {
+      } else if p.securities.count > 10 {
         ScrollView { rows }.frame(height: 10 * store.rowHeight)
       } else {
         rows
@@ -91,7 +94,7 @@ struct PanelView: View {
 
   var rows: some View {
     VStack(spacing: 0) {
-      ForEach(p.symbols) { symbol in
+      ForEach(p.securities) { symbol in
         TickerRow(
           symbol: symbol, quote: store.quotes[symbol.id], delayed: store.delayed(symbol.id),
           history: p.compact ? nil : store.trend(symbol.id), prefs: p
@@ -141,5 +144,47 @@ struct TickerRow: View {
       flash = true
       withAnimation(.easeOut(duration: 0.7)) { flash = false }
     }
+  }
+}
+
+private struct IndexStrip: View {
+  @ObservedObject var store: Store
+  let hover: ((Symbol, Bool) -> Void)?
+  private var p: Preferences { store.prefs }
+  var body: some View {
+    let symbols = p.indices
+    let columns = max(1, min(p.indexColumns, symbols.count))
+    let width = (store.width - 24 - CGFloat(columns - 1) * 5) / CGFloat(columns)
+    ScrollView(.horizontal) {
+      HStack(spacing: 5) {
+        ForEach(symbols) { symbol in
+          tile(symbol).frame(width: width)
+            .background { if let hover { RowTracking { hover(symbol, $0) } } }
+        }
+      }.scrollTargetLayout()
+    }
+    .scrollIndicators(.hidden)
+    .scrollTargetBehavior(.viewAligned)
+    .scrollDisabled(symbols.count <= columns)
+    .frame(height: p.indexHeight - 10)
+  }
+  private func tile(_ symbol: Symbol) -> some View {
+    let quote = store.quotes[symbol.id]
+    let color = p.movement(quote?.percent ?? 0)
+    let delayed = store.delayed(symbol.id)
+    return VStack(spacing: 1) {
+      Text(symbol.name).font(.system(size: p.size * 0.85, weight: .medium))
+        .foregroundStyle(delayed ? Color.orange : Color.primary)
+      if !p.compact {
+        Text(quote.map { symbol.price($0.price) } ?? "—")
+          .font(.system(size: p.size, weight: .semibold)).foregroundStyle(color)
+        Sparkline(history: store.trend(symbol.id), tint: color).frame(height: p.size * 1.24)
+      }
+      Text(quote.map { String(format: "%+.2f%%", $0.percent) } ?? "—")
+        .font(.system(size: p.size * 0.9, weight: .semibold)).foregroundStyle(color)
+    }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+      .padding(.horizontal, 4).frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+      .accessibilityElement(children: .combine)
   }
 }

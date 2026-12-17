@@ -7,7 +7,9 @@ final class FloatingPanel: NSPanel {
 
   // AppKit window coordinates start at the bottom left. Leave the controls
   // and the scroll bar to SwiftUI, even in a non-activating panel.
-  static func canDrag(at point: NSPoint, size: NSSize, compact: Bool, empty: Bool, scrollable: Bool)
+  static func canDrag(
+    at point: NSPoint, size: NSSize, compact: Bool, empty: Bool, scrollable: Bool
+  )
     -> Bool
   {
     if point.x < 12 { return true }
@@ -31,6 +33,23 @@ final class FloatingPanel: NSPanel {
   }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+}
+
+// Accessory apps have no standard Edit menu to route keyboard equivalents.
+final class SettingsWindow: NSWindow {
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    guard event.type == .keyDown, let editor = firstResponder as? NSTextView, editor.isFieldEditor,
+      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
+    else { return super.performKeyEquivalent(with: event) }
+    switch event.charactersIgnoringModifiers?.lowercased() {
+    case "c": editor.copy(nil)
+    case "v": editor.pasteAsPlainText(nil)
+    case "x": editor.cut(nil)
+    case "a": editor.selectAll(nil)
+    default: return super.performKeyEquivalent(with: event)
+    }
+    return true
+  }
 }
 
 @main
@@ -93,7 +112,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     detail.dismiss()
     panel.compact = store.prefs.compact
     panel.empty = store.prefs.symbols.isEmpty
-    panel.scrollable = store.prefs.symbols.count > 10
+    panel.scrollable = store.prefs.securities.count > 10
     panel.ignoresMouseEvents = store.prefs.passthrough
     panel.collectionBehavior =
       store.prefs.allSpaces
@@ -163,7 +182,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
   @objc func edit() {
     detail.dismiss()
     if settings == nil {
-      let w = NSWindow(
+      let w = SettingsWindow(
         contentViewController: NSHostingController(rootView: SettingsView(store: store)))
       w.styleMask = [.titled, .closable, .miniaturizable]
       w.title = "LimitLens Float · 设置"

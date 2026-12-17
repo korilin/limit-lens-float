@@ -17,28 +17,38 @@ struct DetailView: View {
   @State private var period = Period.minute
   @State private var failed = false
   @State private var retry = 0
-  private var quote: Quote? { store.quotes[symbol.id] }
+  var preview: Quote? = nil
+  private var quote: Quote? { store.quotes[symbol.id] ?? preview }
+  private var chart: History? { store.charts.cached(symbol.id, period, quote: quote) }
+  private var quoteDay: String { quote.map { History.tradingDay.string(from: $0.date) } ?? "" }
   var body: some View {
     DetailCard(
-      symbol: symbol, quote: quote, prefs: store.prefs, delayed: store.delayed(symbol.id),
+      symbol: symbol, quote: quote, prefs: store.prefs,
+      delayed: store.delayed(symbol.id) || preview?.stale(store.now) == true,
       period: $period,
-      history: store.trend(symbol.id, period: period),
+      history: chart,
       failed: failed, retry: { retry += 1 }
     )
-    .task(id: "\(period.rawValue)-\(retry)") {
+    .task(id: "\(symbol.id)-\(period.rawValue)-\(retry)-\(quoteDay)") {
       let target = period
       failed = false
       var opening = true
       while !Task.isCancelled {
         if !Market.session(Date()).active {
           guard opening else { break }
-          if store.charts.hasDetail(symbol.id, period: target, quote: quote) { return }
+          let session = Market.session(Date())
+          let current =
+            target != .minute || (session != .lunch && session != .closed)
+            || chart?.date == History.tradingDay.string(from: Date())
+          if current && store.charts.hasDetail(symbol.id, period: target, quote: quote) { return }
         }
         opening = false
         do {
-          try await store.refreshChart(symbol.id, period: target)
+          try await store.refreshChart(symbol.id, period: target, preview: preview)
           try Task.checkCancellation()
-          guard store.trend(symbol.id, period: target) != nil else {
+          guard let value = store.charts.cached(symbol.id, target, quote: quote),
+            target != .minute || value.bars.count > 1
+          else {
             throw URLError(.dataNotAllowed)
           }
           failed = false

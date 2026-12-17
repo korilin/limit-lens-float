@@ -2,6 +2,10 @@ import SwiftUI
 
 struct Preferences: Codable {
   var symbols = Symbol.examples
+  var indices: [Symbol] { symbols.filter { Symbol.isIndex($0.id) } }
+  var securities: [Symbol] { symbols.filter { !Symbol.isIndex($0.id) } }
+  var indexColumns: Int { compact ? 2 : 3 }
+  var indexHeight: CGFloat { indices.isEmpty ? 0 : (compact ? 3.0 : 5.0) * size + 14 }
   var compact = false
   var passthrough = false
   var opacity = 0.88
@@ -43,7 +47,8 @@ final class Store: ObservableObject {
   var session: Market { Market.session(now) }
   var width: CGFloat { (prefs.compact ? 180 : 350) * prefs.size / 13 }
   var height: CGFloat {
-    CGFloat(max(1, min(10, prefs.symbols.count))) * rowHeight + (prefs.compact ? 45 : 77)
+    let rows = prefs.symbols.isEmpty ? 1 : min(10, prefs.securities.count)
+    return CGFloat(rows) * rowHeight + prefs.indexHeight + (prefs.compact ? 45 : 77)
   }
   var rowHeight: CGFloat { prefs.size + (prefs.compact ? 12 : 21) }
 
@@ -97,10 +102,12 @@ final class Store: ObservableObject {
     charts.cached(id, period, quote: quotes[id])
   }
 
-  func refreshChart(_ id: String, period: Period, force: Bool = false) async throws {
+  func refreshChart(_ id: String, period: Period, force: Bool = false, preview: Quote? = nil)
+    async throws
+  {
     guard let source = provider as? HistoryProvider else { throw URLError(.unsupportedURL) }
     try await charts.refresh(
-      id, period, source: source, now: clock(), quote: quotes[id], force: force)
+      id, period, source: source, now: clock(), quote: quotes[id] ?? preview, force: force)
   }
 
   func loadTrends() async {
