@@ -215,9 +215,7 @@ struct PricePlot: View {
     VStack(spacing: 5) {
       HStack(spacing: 7) {
         if intraday {
-          Text(
-            String(history.date.suffix(4).prefix(2)) + "/" + String(history.date.suffix(2)) + " "
-              + bar.label)
+          Text(verbatim: minuteLabel(bar))
           Text("价格 " + symbol.price(bar.close)).foregroundStyle(blue)
           if let avg = bar.average { Text("均价 " + symbol.price(avg)).foregroundStyle(gold) }
           if let prev = history.previous {
@@ -252,6 +250,12 @@ struct PricePlot: View {
         Text(intraday ? "15:00" : history.date)
       }.padding(.leading, 52).foregroundStyle(.secondary)
     }.font(.system(size: 10).monospacedDigit())
+  }
+
+  private func minuteLabel(_ bar: Bar) -> String {
+    let month = history.date.suffix(4).prefix(2)
+    let day = history.date.suffix(2)
+    return "\(month)/\(day) \(bar.label)"
   }
 
   private func draw(_ context: inout GraphicsContext, size: CGSize) {
