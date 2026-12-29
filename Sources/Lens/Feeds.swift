@@ -138,6 +138,8 @@ struct EastMoney: QuoteProvider, HistoryProvider {
     for row in rows {
       let f = row.components(separatedBy: ",")
       guard f.count >= 5, let close = positive(f[2]) else { continue }
+      let volume = f.count > 5 ? Bar.quantity(f[5]).map { $0 * 100 } : nil
+      let amount = f.count > 6 ? Bar.quantity(f[6]) : nil
       if period == .minute {
         let date = String(f[0].prefix(10)).filter(\.isNumber)
         let label = String(f[0].suffix(5))
@@ -150,12 +152,15 @@ struct EastMoney: QuoteProvider, HistoryProvider {
         bars.append(
           Bar(
             label: label, open: close, close: close, high: close, low: close, minute: minute,
-            average: average))
+            average: average, volume: volume, amount: amount))
       } else if f[0].count == 10, let open = positive(f[1]), let high = positive(f[3]),
         let low = positive(f[4]), high >= max(open, close), low <= min(open, close)
       {
         day = f[0]
-        bars.append(Bar(label: day, open: open, close: close, high: high, low: low))
+        bars.append(
+          Bar(
+            label: day, open: open, close: close, high: high, low: low, volume: volume,
+            amount: amount))
       }
     }
     guard !bars.isEmpty else { throw error }

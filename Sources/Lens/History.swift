@@ -17,6 +17,16 @@ struct Bar: Codable {
   let open, close, high, low: Double
   var minute: Int?
   var average: Double?
+  // Shares and CNY for the interval, plus cumulative values for live tick deltas.
+  var volume: Double?
+  var amount: Double?
+  var totalVolume: Double?
+  var totalAmount: Double?
+
+  static func delta(_ current: Double?, _ previous: Double?) -> Double? {
+    guard let current, let previous, current >= previous else { return nil }
+    return current - previous
+  }
 
   static func slot(_ hhmm: String) -> Int? {
     guard hhmm.count == 4, let h = Int(hhmm.prefix(2)), let m = Int(hhmm.suffix(2)),
@@ -71,9 +81,15 @@ struct History: Codable {
           average = amount / (lots * 100)
         }
         let label = fields[0].prefix(2) + ":" + fields[0].suffix(2)
+        let lots = fields.count > 2 ? Bar.quantity(fields[2]) : nil
+        let total = fields.count > 3 ? Bar.quantity(fields[3]) : nil
+        let shares = lots.map { $0 * 100 }
+        let prior = points[slot - 1]
         points[slot] = Bar(
           label: String(label), open: close, close: close, high: close, low: close, minute: slot,
-          average: average)
+          average: average, volume: Bar.delta(shares, slot == 0 ? 0 : prior?.totalVolume),
+          amount: Bar.delta(total, slot == 0 ? 0 : prior?.totalAmount), totalVolume: shares,
+          totalAmount: total)
       }
       guard !points.isEmpty else { throw error }
       return History(
@@ -86,7 +102,9 @@ struct History: Codable {
         let o = price(row[1]), let c = price(row[2]), let h = price(row[3]), let l = price(row[4]),
         h >= max(o, c), l <= min(o, c)
       else { return nil }
-      return Bar(label: date, open: o, close: c, high: h, low: l)
+      return Bar(
+        label: date, open: o, close: c, high: h, low: l,
+        volume: row.count > 5 ? Bar.quantity(String(describing: row[5])).map { $0 * 100 } : nil)
     }
     guard !bars.isEmpty else { throw error }
     return Self.candles(bars, period: period)
@@ -101,22 +119,44 @@ struct History: Codable {
     let time = quote.minuteTime
     // Tencent labels the in-progress interval by its ending minute.
     guard let current = Bar.slot(time), current + 1 >= minute else { return self }
-    let slot = max(current, minute)
+    // Keep incoming samples aligned to the feed's interval end.
+    let clock = Market.clock.string(from: quote.date)
+    let inProgress =
+      bars.first?.minute == 0 && bars.count > 1 && last.totalVolume != nil && current < 240
+      && !clock.hasSuffix(":00")
+      && !(clock >= "11:30:00" && clock < "13:00:00")
+    let slot = max(inProgress ? current + 1 : current, minute)
     var updated = bars
     // Some minute feeds start after the opening auction.
-    if slot > 0, updated.first?.minute == 0, let open = quote.open, open > 0 {
+    if slot > 0, updated.first?.minute == 0, let open = quote.open, open > 0,
+      updated[0].close != open
+    {
       updated[0] = Bar(
         label: "09:30", open: open, close: open, high: open, low: open, minute: 0,
-        average: updated[0].average)
+        average: updated[0].average, volume: updated[0].volume, amount: updated[0].amount,
+        totalVolume: updated[0].totalVolume, totalAmount: updated[0].totalAmount)
     }
     if slot == minute { updated.removeLast() }
     let value = quote.price
     updated.append(
       Bar(
-        label: slot == minute ? last.label : String(time.prefix(2)) + ":" + String(time.suffix(2)),
+        label: slot == minute ? last.label : MarketFlow.label(slot),
         open: value, close: value,
         high: value, low: value, minute: slot,
         average: quote.average ?? (slot == minute ? last.average : nil)))
+    let prior = updated.dropLast().last
+    let adjacent = prior?.minute == slot - 1
+    let v = quote.volume ?? (slot == minute ? last.totalVolume : nil)
+    let a = quote.amount ?? (slot == minute ? last.totalAmount : nil)
+    let i = updated.count - 1
+    updated[i].totalVolume = v
+    updated[i].totalAmount = a
+    updated[i].volume =
+      Bar.delta(v, slot == 0 ? 0 : adjacent ? prior?.totalVolume : nil)
+      ?? (slot == minute ? last.volume : nil)
+    updated[i].amount =
+      Bar.delta(a, slot == 0 ? 0 : adjacent ? prior?.totalAmount : nil)
+      ?? (slot == minute ? last.amount : nil)
     return History(period: period, bars: updated, date: date, previous: quote.previous ?? previous)
   }
 }
@@ -161,11 +201,20 @@ extension History {
     let bar = Bar(
       label: label, open: aggregate ? last.open : open, close: quote.price,
       high: max(quote.price, high, aggregate ? last.high : high),
-      low: min(quote.price, low, aggregate ? last.low : low))
+      low: min(quote.price, low, aggregate ? last.low : low),
+      volume: aggregate ? last.volume : quote.volume ?? (same ? last.volume : nil),
+      amount: aggregate ? last.amount : quote.amount ?? (same ? last.amount : nil))
     var result = bars
     if same { result.removeLast() }
     result.append(bar)
     return Self.candles(result, period: period, base: candleBase)
   }
   static let candleDay = Market.formatter("yyyy-MM-dd")
+}
+
+extension Bar {
+  static func quantity(_ text: String) -> Double? {
+    guard let value = Double(text), value.isFinite, value >= 0 else { return nil }
+    return value
+  }
 }

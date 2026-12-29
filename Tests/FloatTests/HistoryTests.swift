@@ -110,7 +110,7 @@ final class HistoryTests: XCTestCase {
       let renderer = ImageRenderer(content: view)
       renderer.scale = 2
       let image = try XCTUnwrap(renderer.cgImage)
-      XCTAssertEqual(image.height, 724)
+      XCTAssertEqual(image.height, Int(DetailCard.size.height*2))
       if let folder = ProcessInfo.processInfo.environment["RENDER_DIR"] {
         let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         try png?.write(

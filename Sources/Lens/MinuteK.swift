@@ -85,7 +85,8 @@ enum MinuteK: HistoryProvider {
       bars.append(
         Bar(
           label: label, open: price, close: price, high: price, low: price,
-          minute: slot, average: average))
+          minute: slot, average: average, volume: points[slot]?.volume, amount: points[slot]?.amount
+        ))
     }
     if let first = points[1], first.open > 0 { append("09:30", 0, first.open) }
     var volume = 0.0
@@ -103,6 +104,10 @@ enum MinuteK: HistoryProvider {
       append(
         String(time.prefix(2)) + ":" + time.suffix(2), slot, row.close,
         canAverage && volume > 0 && amount > 0 ? amount / volume : nil)
+      if canAverage && bars.count == slot + 1 {
+        bars[bars.count - 1].totalVolume = volume
+        bars[bars.count - 1].totalAmount = amount
+      }
     }
     return History(period: .minute, bars: bars, date: day, previous: previous)
   }
@@ -113,7 +118,12 @@ extension History {
     guard period == .minute, other.period == .minute, date == other.date else { return self }
     var points = [Int: Bar]()
     for bar in other.bars + bars {
-      if let slot = bar.minute { points[slot] = bar }
+      if let slot = bar.minute {
+        var enriched = bar
+        enriched.volume = bar.volume ?? points[slot]?.volume
+        enriched.amount = bar.amount ?? points[slot]?.amount
+        points[slot] = enriched
+      }
     }
     return History(
       period: .minute, bars: points.sorted { $0.key < $1.key }.map(\.value),

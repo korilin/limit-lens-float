@@ -27,6 +27,10 @@ final class Store: ObservableObject {
       if prior != current { symbolsChanged(from: prior, to: current) }
     }
   }
+  @Published private(set) var flow = MarketFlow()
+  private var flowTask: Task<Void, Never>?
+  private var recordedSlot: Int?
+  private let marketHistory: (String, String) async -> MarketFlow.Days
   let charts: HistoryCache
   let disk: MarketDisk?
   @Published private(set) var quotes = [String: Quote]()
@@ -48,20 +52,24 @@ final class Store: ObservableObject {
   var width: CGFloat { (prefs.compact ? 180 : 350) * prefs.size / 13 }
   var height: CGFloat {
     let rows = prefs.symbols.isEmpty ? 1 : min(10, prefs.securities.count)
-    return CGFloat(rows) * rowHeight + prefs.indexHeight + (prefs.compact ? 45 : 77)
+    return CGFloat(rows) * rowHeight + prefs.indexHeight + (prefs.compact ? 67 : 103)
   }
   var rowHeight: CGFloat { prefs.size + (prefs.compact ? 12 : 21) }
 
   init(
     provider: QuoteProvider? = nil, defaults: UserDefaults = .standard,
     clock: @escaping () -> Date = Date.init,
-    cache: MarketDisk? = nil
+    cache: MarketDisk? = nil, marketHistory: ((String, String) async -> MarketFlow.Days)? = nil
   ) {
     self.clock = clock
     let disk = cache ?? (defaults === UserDefaults.standard ? MarketDisk.standard() : nil)
     self.disk = disk
+    flow = disk?.read("market.flow.v1") ?? MarketFlow()
     self.charts = HistoryCache(disk: disk)
-    self.provider = provider ?? Router(disk: disk)
+    let chosen = provider ?? Router(disk: disk, clock: clock)
+    self.provider = chosen
+    self.marketHistory =
+      marketHistory ?? { id, day in await (chosen as? Router)?.marketHistory(id, day: day) ?? [:] }
     self.defaults = defaults
     prefs =
       (try? JSONDecoder().decode(
@@ -225,6 +233,17 @@ final class Store: ObservableObject {
 
   func restart(manual: Bool = false) {
     loop?.cancel()
+    flowTask?.cancel()
+    if provider is Router {
+      flowTask = Task { [weak self] in
+        var force = manual
+        while !Task.isCancelled {
+          guard let delay = await self?.refreshFlow(force: force) else { return }
+          force = false
+          try? await Task.sleep(for: .seconds(delay))
+        }
+      }
+    }
     let ids = prefs.symbols.map(\.id)
     quotes = quotes.filter { ids.contains($0.key) }
     missing.formIntersection(ids)
@@ -243,7 +262,9 @@ final class Store: ObservableObject {
         let start = self.clock()
         self.now = start
         let phase = self.session
-        if !ids.isEmpty && (phase != previous || start >= due) {
+        if (!ids.isEmpty || (self.provider is Router && phase.active))
+          && (phase != previous || start >= due)
+        {
           due = .distantFuture
           if manualPending {
             manualPending = false
@@ -279,17 +300,82 @@ final class Store: ObservableObject {
         // Local wakeups only. Never schedule a download at midnight or on holidays.
         let nextMinute = 60 - current.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
         let wait = min(nextMinute, max(0.15, due.timeIntervalSince(current)))
-        try? await Task.sleep(for: .seconds(ids.isEmpty ? nextMinute : wait))
+        try? await Task.sleep(
+          for: .seconds(ids.isEmpty && !(self.provider is Router) ? nextMinute : wait))
       }
     }
   }
 
+  // The comparison history has its own cadence and never delays quote polling.
+  func refreshFlow(force: Bool = false) async -> TimeInterval {
+    let instant = clock()
+    let phase = Market.session(instant)
+    let day = History.tradingDay.string(from: instant)
+    let next = 60 - instant.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+    let closed = phase == .closed
+    let age = instant.timeIntervalSince(flow.fetched ?? .distantPast)
+    if !force {
+      if phase == .off || phase == .early
+        || (phase == .auction && Market.calendar.component(.hour, from: instant) == 9)
+      {
+        return next
+      }
+      if closed {
+        let elapsed = instant.timeIntervalSince(Market.calendar.startOfDay(for: instant)) - 54000
+        if elapsed < 15 { return 15 - elapsed }
+        if flow.closeDay == day && flow.attempts >= 2 { return next }
+        if let fetched = flow.fetched, Market.calendar.isDate(fetched, inSameDayAs: instant),
+          Market.session(fetched) == .closed, flow.complete(on: day)
+        {
+          return next
+        }
+        if flow.closeDay == day && age < 60 { return 60 - age }
+      } else if phase == .lunch {
+        if let fetched = flow.fetched, Market.calendar.isDate(fetched, inSameDayAs: instant),
+          Market.session(fetched) == .lunch
+        {
+          return next
+        }
+      } else if age < (flow.day == day && flow.total(flow.prior, 240) != nil ? 1800 : 300) {
+        return next
+      }
+    }
+    if closed && !force {
+      if flow.closeDay != day {
+        flow.closeDay = day
+        flow.attempts = 0
+      }
+      flow.attempts += 1
+      disk?.save("market.flow.v1", flow)
+    }
+    async let left = marketHistory(MarketFlow.ids[0], day)
+    async let right = marketHistory(MarketFlow.ids[1], day)
+    let pair = await (left, right)
+    guard !Task.isCancelled else { return next }
+    var snapshot = flow
+    snapshot.merge(pair.0, pair.1)
+    snapshot.fetched = instant
+    flow = snapshot
+    disk?.save("market.flow.v1", snapshot)
+    return closed ? 61 : next
+  }
+
   func update(_ ids: [String]) async {
     loading = true
-    let fresh = (try? await provider.fetch(ids)) ?? [:]
+    let includeFlow = provider is Router && session.active
+    let batch = includeFlow ? ids + MarketFlow.ids.filter { !ids.contains($0) } : ids
+    var fresh = (try? await provider.fetch(batch)) ?? [:]
     guard !Task.isCancelled else { return }
+    if includeFlow {
+      flow.sample(fresh)
+      if recordedSlot != flow.latest {
+        recordedSlot = flow.latest
+        disk?.save("market.flow.v1", flow)
+      }
+      fresh = fresh.filter { ids.contains($0.key) }
+    }
     merge(fresh, for: ids)
-    failures = fresh.isEmpty ? failures + 1 : 0
+    failures = !ids.isEmpty && fresh.isEmpty ? failures + 1 : 0
     loading = false
   }
 

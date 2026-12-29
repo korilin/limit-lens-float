@@ -16,6 +16,7 @@ final class HistoryCache {
     var history: History
     var fetched: Date
     var needsRepair = false
+    var volumeSchema: Int? = 1
   }
   private var entries: [Key: Entry] = [:]
   private var requests: [Key: Task<History, Error>] = [:]
@@ -32,7 +33,9 @@ final class HistoryCache {
     if loaded.insert(key).inserted, entries[key] == nil, let saved: Entry = disk?.read(key.storage),
       !saved.history.bars.isEmpty
     {
-      entries[key] = saved
+      var migrated = saved
+      if saved.volumeSchema == nil { migrated.needsRepair = true }
+      entries[key] = migrated
       if key.period == .minute, saved.fetched != .distantPast {
         lastCalibration = max(lastCalibration ?? .distantPast, saved.fetched)
       }
@@ -80,7 +83,8 @@ final class HistoryCache {
       if (saved?.history.date ?? "") < day {
         let point = Bar(
           label: quote.minuteLabel, open: quote.price, close: quote.price, high: quote.price,
-          low: quote.price, minute: slot, average: quote.average)
+          low: quote.price, minute: slot, average: quote.average, totalVolume: quote.volume,
+          totalAmount: quote.amount)
         saved = Entry(
           history: History(period: .minute, bars: [point], date: day, previous: quote.previous),
           fetched: .distantPast, needsRepair: true)
@@ -102,7 +106,7 @@ final class HistoryCache {
 
   func hasDetail(_ id: String, period: Period, quote: Quote?) -> Bool {
     guard let history = cached(id, period, quote: quote) else { return false }
-    if period != .minute { return true }
+    if period != .minute { return entry(Key(id: id, period: period))?.needsRepair == false }
     let key = Key(id: id, period: period)
     return history.bars.count > 1 && entry(key)?.needsRepair == false
   }
@@ -152,7 +156,7 @@ final class HistoryCache {
             guard current.date <= history.date else { throw URLError(.cannotParseResponse) }
             if current.date == history.date {
               if current.bars.count == 241 && history.bars.count < 241 {
-                history = current
+                history = current.fillingGaps(from: history)
               } else {
                 history = history.fillingGaps(from: current)
               }

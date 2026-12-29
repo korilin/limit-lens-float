@@ -55,7 +55,13 @@ final class DetailPanel {
         let screen = panel.screen
       else { return }
       self.showing = symbol.id
-      let view = DetailView(store: store, symbol: symbol).id(symbol.id)
+      let view = Group {
+        if symbol.id == MarketFlow.symbol.id {
+          FlowDetail(store: store)
+        } else {
+          DetailView(store: store, symbol: symbol)
+        }
+      }.id(symbol.id)
         .onHover { [weak self] inside in
           if inside {
             self?.closing?.cancel()

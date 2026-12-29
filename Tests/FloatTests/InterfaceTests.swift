@@ -22,7 +22,7 @@ final class InterfaceTests: XCTestCase {
       store.prefs.compact = compact
       let size = NSSize(width: store.width, height: store.height)
       XCTAssertEqual(
-        size.height, 2 * store.rowHeight + store.prefs.indexHeight + (compact ? 45 : 77))
+        size.height, 2 * store.rowHeight + store.prefs.indexHeight + (compact ? 67 : 103))
       let y = size.height - 55
       func drag(_ x: CGFloat) -> Bool {
         FloatingPanel.canDrag(

@@ -97,7 +97,7 @@ extension History {
 
 struct DetailCard: View {
   @State var pointer: CGFloat? = nil
-  static let size = CGSize(width: 384, height: 362)
+  static let size = CGSize(width: 384, height: 432)
   let symbol: Symbol
   let quote: Quote?
   let prefs: Preferences
@@ -178,7 +178,7 @@ struct DetailCard: View {
         } else {
           ProgressView().controlSize(.small)
         }
-      }.frame(maxWidth: .infinity).frame(height: 163)
+      }.frame(maxWidth: .infinity).frame(height: 233)
       Divider()
       HStack(spacing: 16) {
         metric("今开", price(quote?.open))
@@ -231,9 +231,14 @@ struct PricePlot: View {
         Spacer(minLength: 0)
       }.lineLimit(1).minimumScaleFactor(0.75)
       GeometryReader { proxy in
-        Canvas { context, size in
-          draw(&context, size: size)
-        }.onContinuousHover { phase in
+        VStack(spacing: 4) {
+          Canvas { context, size in
+            draw(&context, size: size)
+          }
+          Divider()
+          VolumePlot(history: history, prefs: prefs, index: selected, tracking: pointer != nil)
+            .frame(height: 61)
+        }.contentShape(Rectangle()).onContinuousHover { phase in
           switch phase {
           case .active(let location):
             let value = (location.x - 52) / max(1, proxy.size.width - 55)

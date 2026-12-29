@@ -35,6 +35,10 @@ struct PanelView: View {
       if !p.indices.isEmpty {
         IndexStrip(store: store, hover: hover).frame(height: p.indexHeight)
       }
+      FlowStrip(store: store)
+        .frame(height: p.compact ? 22 : 26)
+        .contentShape(Rectangle())
+        .background { if let hover { RowTracking { hover(MarketFlow.symbol, $0) } } }
       if p.symbols.isEmpty {
         Button("＋ 添加自选", action: settings).frame(height: store.rowHeight)
       } else if p.securities.count > 10 {

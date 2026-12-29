@@ -8,12 +8,14 @@ enum Feed: String, CaseIterable {
   case wallstreetMinute = "华尔街见闻 · 1 分钟 K"
 }
 enum Channel: String, CaseIterable {
+  case flow = "两市量能"
   case quotes = "实时报价"
   case minute = "分时"
   case candles = "K 线"
   case search = "搜索"
   var order: [Feed] {
     switch self {
+    case .flow: return [.tencent, .sinaMinute]
     case .quotes: return [.tencent, .sina, .east]
     case .minute: return [.east, .tencent, .sinaMinute, .wallstreetMinute]
     case .candles: return [.east, .tencent]
@@ -187,6 +189,31 @@ actor Router: QuoteProvider, HistoryProvider {
     }
     if let partial { return partial }
     throw URLError(.resourceUnavailable)
+  }
+
+  func marketHistory(_ id: String, day: String) async -> MarketFlow.Days {
+    var result = MarketFlow.Days()
+    let previous = MarketFlow.previous(day)
+    for feed in Channel.flow.order {
+      guard
+        let days = try? await attempt(
+          feed, .flow,
+          {
+            let days = try await MarketFlow.fetch(id, feed: feed)
+            guard !days.isEmpty else { throw URLError(.cannotParseResponse) }
+            return days
+          })
+      else { continue }
+      for (key, curve) in days where key <= day {
+        result[key, default: [:]].merge(curve) { old, _ in old }
+      }
+      if let previous, result[previous]?[240] != nil, let current = result[day],
+        Market.session(clock()) != .closed || current[240] != nil
+      {
+        break
+      }
+    }
+    return result
   }
 
   func search(_ query: String) async throws -> [Symbol] {
